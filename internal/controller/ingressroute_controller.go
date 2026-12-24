@@ -38,6 +38,12 @@ func (r *IngressRouteReconciler) Reconcile(ctx context.Context, req ctrl.Request
 
 	key := req.Namespace + "/" + req.Name
 
+	// types.IngressRoute models only the fields we read, so an Update would erase
+	// the rest of the spec (services, entryPoints, tls). Only ever send a patch.
+	// The optimistic lock is needed because a merge patch replaces the whole
+	// finalizer list.
+	patch := client.MergeFromWithOptions(ir.DeepCopyObject().(client.Object), client.MergeFromWithOptimisticLock{})
+
 	if !ir.DeletionTimestamp.IsZero() {
 		if controllerutil.ContainsFinalizer(&ir, finalizer) {
 			log.Info("deleting DNS records for removed IngressRoute")
@@ -47,22 +53,22 @@ func (r *IngressRouteReconciler) Reconcile(ctx context.Context, req ctrl.Request
 			controllerutil.RemoveFinalizer(&ir, finalizer)
 		}
 		controllerutil.RemoveFinalizer(&ir, oldFinalizer)
-		if err := r.Update(ctx, &ir); err != nil {
+		if err := r.Patch(ctx, &ir, patch); err != nil {
 			return ctrl.Result{}, err
 		}
 		return ctrl.Result{}, nil
 	}
 
-	// Migrate: swap old finalizer for new one in a single update.
+	// Migrate: swap old finalizer for new one in a single patch.
 	if controllerutil.ContainsFinalizer(&ir, oldFinalizer) {
 		controllerutil.RemoveFinalizer(&ir, oldFinalizer)
 		controllerutil.AddFinalizer(&ir, finalizer)
-		return ctrl.Result{}, r.Update(ctx, &ir)
+		return ctrl.Result{}, r.Patch(ctx, &ir, patch)
 	}
 
 	if !controllerutil.ContainsFinalizer(&ir, finalizer) {
 		controllerutil.AddFinalizer(&ir, finalizer)
-		return ctrl.Result{}, r.Update(ctx, &ir)
+		return ctrl.Result{}, r.Patch(ctx, &ir, patch)
 	}
 
 	desired := collectHosts(ir)
